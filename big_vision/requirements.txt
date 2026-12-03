@@ -7,7 +7,7 @@ einops
 flax
 optax
 git+https://github.com/google/flaxformer
-git+https://github.com/akolesnikoff/panopticapi.git@mute
+git+https://github.com/akolesnikoff/panopticapi.git@a698a12deb21e4cf0f99ef0581b2c30c466bf355
 overrides
 protobuf
 sentencepiece
