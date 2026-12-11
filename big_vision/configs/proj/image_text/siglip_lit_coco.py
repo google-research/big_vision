@@ -31,7 +31,7 @@ def get_config(arg=None):
   """The base configuration."""
   arg = bvcc.parse_arg(
       arg, res=224, runlocal=False, token_len=16, txt='bert_base', img='B/16',
-      init='', img_head=False, batch_size=512)
+      init='', img_head=False, batch_size=512, siglip_loss_chunk_size=0)
   img_name, img_init = common.inits[arg.img]
   txt_name, txt_init = common.inits[arg.txt]
   config = ConfigDict()
@@ -39,6 +39,7 @@ def get_config(arg=None):
   config.input = {}
   config.input.data = dict(name='coco_captions', split='train')
   config.input.batch_size = arg.batch_size if not arg.runlocal else 32
+  config.siglip_loss_chunk_size = arg.siglip_loss_chunk_size
   config.input.shuffle_buffer_size = 250_000  if not arg.runlocal else 50
 
   config.total_steps = 5_000 if not arg.runlocal else 1

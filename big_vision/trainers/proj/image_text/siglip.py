@@ -15,8 +15,6 @@
 """Trainer for "Sigmoid Loss for Language Image Pre-Training".
 
 SigLIP (https://arxiv.org/abs/2303.15343)
-
-TODO: implement chunked version with shard_map.
 """
 # pylint: disable=consider-using-from-import
 # pylint: disable=logging-fstring-interpolation
@@ -34,6 +32,7 @@ import big_vision.input_pipeline as input_pipeline
 import big_vision.optax as bv_optax
 import big_vision.sharding as bv_sharding
 import big_vision.utils as u
+from big_vision.trainers.proj.image_text import siglip_loss
 from clu import parameter_overview
 import flax.linen as nn
 import jax
@@ -232,6 +231,14 @@ def main(argv):
   write_note("Creating device mesh...")
   mesh = jax.sharding.Mesh(device_mesh, mesh_axes)
   repl_sharding = jax.sharding.NamedSharding(mesh, P())
+  chunk_size = config.get("siglip_loss_chunk_size", 0)
+  if chunk_size < 0:
+    raise ValueError("siglip_loss_chunk_size must be nonnegative.")
+  loss_impl = siglip_loss.dense_siglip_loss
+  if chunk_size:
+    # Follow the input pipeline's global batch order across all devices.
+    loss_mesh = jax.sharding.Mesh(devices_flat, ("batch",))
+    loss_impl = siglip_loss.make_chunked_siglip_loss(loss_mesh, chunk_size)
 
   write_note("Inferring shardings...")
   train_state_shape = {"params": params_shape, "opt": opt_shape}
@@ -288,24 +295,7 @@ def main(argv):
       zimg, ztxt, extras = model.apply(
           {"params": params}, images, labels,
           train=True, rngs={"dropout": rng_model})
-      logits = jnp.dot(zimg, ztxt.T)
-      logits = logits * extras["t"] + extras["b"]
-      eye = jnp.eye(zimg.shape[0])
-
-      # Standard sigmoid computes everything twice, once assuming positive
-      # labels and once assuming negative ones. But here we know exactly where
-      # to find positives (on "me" diagonal) and negatives (everywhere else),
-      # so compute each one's loss only once:
-      m1_diag1 = -jnp.ones_like(logits) + 2 * eye
-      loglik = jax.nn.log_sigmoid(m1_diag1 * logits)
-
-      # Normalize by npos per column, but that's one, so just sum.
-      nll = -jnp.sum(loglik, axis=-1)
-
-      # NOTE: same as concat'ing me/ot along axis -1 above.
-      l = jnp.mean(nll)
-
-      return l
+      return loss_impl(zimg, ztxt, extras["t"], extras["b"])
 
     params, opt = train_state["params"], train_state["opt"]
     loss, grads = jax.value_and_grad(loss_fn)(params)
