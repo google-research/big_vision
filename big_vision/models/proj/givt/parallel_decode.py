@@ -297,9 +297,11 @@ class CFGDensity:
     points = loc_c[jnp.newaxis, ...] + jnp.linspace(-10, 10, 1001).reshape(
         -1, 1, 1, 1
     )
-    p_at_c, _ = self._unnormalized_p(points)
+    _, logp_at_c = self._unnormalized_p(points)
 
-    self.fac = jnp.max(p_at_c / self.simple.prob(loc_c), axis=0)
+    self.fac = jnp.exp(
+        jnp.max(logp_at_c - self.simple.log_prob(points), axis=0)
+    )
     jax.debug.print("🎲 CFG {fac}", fac=self.fac.mean())
 
   def _unnormalized_p(self, x):

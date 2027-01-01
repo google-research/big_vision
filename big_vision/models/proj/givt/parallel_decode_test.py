@@ -16,6 +16,7 @@ from absl.testing import parameterized
 from big_vision.models.proj.givt import givt
 from big_vision.models.proj.givt import parallel_decode
 import chex
+import distrax
 import jax
 import jax.numpy as jnp
 
@@ -148,6 +149,61 @@ class ParallelDecodeTest(parameterized.TestCase):
         cfg_inference_weight=w,
     )
     self._test_model(rng, model, variables, config)
+
+
+class CFGDensityTest(parameterized.TestCase):
+
+  @parameterized.product(
+      scale=[0.05, 0.1, 0.3, 1.0],
+      w=[1.0, 2.0, 3.0],
+  )
+  def test_fac_envelopes_target_density_across_scales(self, scale, w):
+    loc_c = jnp.full((2, 1, 1, 1), scale, dtype=jnp.float32)
+    loc_u = jnp.zeros((2, 1, 1, 1), dtype=jnp.float32)
+    sc = jnp.full((2, 1, 1, 1), scale, dtype=jnp.float32)
+    cat = distrax.Categorical(logits=jnp.zeros((2, 1, 1), dtype=jnp.float32))
+    pdf_c = distrax.MixtureSameFamily(
+        cat, distrax.MultivariateNormalDiag(loc_c, sc)
+    )
+    pdf_u = distrax.MixtureSameFamily(
+        cat, distrax.MultivariateNormalDiag(loc_u, sc)
+    )
+
+    cfg_pdf = parallel_decode.CFGDensity(
+        pdf_c, pdf_u, w=w, rng=jax.random.PRNGKey(0)
+    )
+    self.assertTrue(bool(jnp.all(jnp.isfinite(cfg_pdf.fac))))
+
+    points = loc_c[jnp.newaxis, :, :, 0, :] + jnp.linspace(
+        -10, 10, 1001
+    ).reshape(-1, 1, 1, 1)
+    _, logp = cfg_pdf._unnormalized_p(points)
+    log_envelope = jnp.log(cfg_pdf.fac) + cfg_pdf.simple.log_prob(points)
+    self.assertLessEqual(float(jnp.max(logp - log_envelope)), 1e-5)
+
+  def test_rejection_sample_matches_exact_gaussian_posterior(self):
+    n_batch = 20_000
+    mu_c, mu_u, w = 1.0, 0.0, 2.0
+    loc_c = jnp.full((n_batch, 1, 1, 1), mu_c, dtype=jnp.float32)
+    loc_u = jnp.full((n_batch, 1, 1, 1), mu_u, dtype=jnp.float32)
+    sc = jnp.ones((n_batch, 1, 1, 1), dtype=jnp.float32)
+    cat = distrax.Categorical(
+        logits=jnp.zeros((n_batch, 1, 1), dtype=jnp.float32)
+    )
+    pdf_c = distrax.MixtureSameFamily(
+        cat, distrax.MultivariateNormalDiag(loc_c, sc)
+    )
+    pdf_u = distrax.MixtureSameFamily(
+        cat, distrax.MultivariateNormalDiag(loc_u, sc)
+    )
+
+    cfg_pdf = parallel_decode.CFGDensity(
+        pdf_c, pdf_u, w=w, rng=jax.random.PRNGKey(0)
+    )
+    samples = cfg_pdf.sample(seed=jax.random.PRNGKey(42), max_samples=500)
+    expected_mean = mu_c + w * (mu_c - mu_u)
+    self.assertAlmostEqual(float(jnp.mean(samples)), expected_mean, delta=0.05)
+    self.assertAlmostEqual(float(jnp.std(samples)), 1.0, delta=0.05)
 
 
 if __name__ == "__main__":
